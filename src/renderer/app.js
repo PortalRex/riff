@@ -32083,7 +32083,9 @@ function bindCoverHoldZoom(wrapEl) {
   // Brings a Riff list (liked songs or a playlist's tracks, changed in place) up to the Spotify
   // list. prevIds = the Spotify ids seen last time, or null for a plain import (add what is
   // missing, remove nothing).
-  async function applySpotifyList(list, spTracks, prevIds) {
+  // prepend: liked songs, where Riff keeps the newest first (a new like goes on top); playlists
+  // keep Spotify's order, newest last.
+  async function applySpotifyList(list, spTracks, prevIds, { prepend = false } = {}) {
     const byId = new Map();
     const byName = new Map();
     for (const t of list) {
@@ -32109,7 +32111,9 @@ function bindCoverHoldZoom(wrapEl) {
       missing.push(sp);
     }
     const added = missing.length > 0 ? await matchSpotifyTracks(missing, { silent: true }) : [];
-    list.push(...added.map(t => { t.fromSpotify = true; return stampAddedAt(t); }));
+    const stamped = added.map(t => { t.fromSpotify = true; return stampAddedAt(t); });
+    if (prepend) list.unshift(...stamped);
+    else list.push(...stamped);
     let removed = 0;
     if (prev) {
       const now = new Set(spTracks.map(sp => sp.id).filter(Boolean));
@@ -32167,7 +32171,7 @@ function bindCoverHoldZoom(wrapEl) {
       let removed = 0;
 
       const likes = Array.isArray(data.likes) ? data.likes : [];
-      const likeResult = await applySpotifyList(state.favorites, likes, seen.likes);
+      const likeResult = await applySpotifyList(state.favorites, likes, seen.likes, { prepend: true });
       added += likeResult.added;
       removed += likeResult.removed;
       if (likeResult.added || likeResult.removed) saveFavoritesAfterSync();
@@ -32206,6 +32210,53 @@ function bindCoverHoldZoom(wrapEl) {
   // One-time cleanup: importing Liked songs again used to add every song a second time (the
   // first import from export files had no Spotify ids). Keeps the older copy, which gets the
   // Spotify id of the newer one.
+  // One-time repair: sync used to add new Spotify likes at the bottom of Liked songs, out of
+  // sight. Those are the songs at the end that came from Spotify after a jump in date (an import
+  // stamps its songs a millisecond apart). Each is moved to where its date puts it, newest on top;
+  // songs added together keep their order, and a copy of a song liked again in Riff is dropped.
+  (function placeSyncedLikesOnce() {
+    if (localStorage.getItem('riff_fav_sync_order_v1')) return;
+    const favs = state.favorites || [];
+    const fromSpotify = (t) => t && (t.fromSpotify || String(t.id || '').startsWith('sp_'));
+    let start = favs.length;
+    while (start > 0 && fromSpotify(favs[start - 1])) start--;
+    let cut = -1;
+    for (let i = Math.max(start, 1); i < favs.length; i++) {
+      if ((favs[i].addedAt || 0) - (favs[i - 1].addedAt || 0) > 60000) { cut = i; break; }
+    }
+    let moved = 0;
+    let dropped = 0;
+    if (cut > 0) {
+      const rest = favs.slice(0, cut);
+      const restKeys = new Set(rest.map(t => duplicateNameKey(t)).filter(Boolean));
+      // Newest batch first; within a batch (same few seconds) the original order.
+      const batch = (t) => Math.floor((t.addedAt || 0) / 5000);
+      const tail = favs.slice(cut).map((t, i) => ({ t, i }))
+        .sort((x, y) => (batch(y.t) - batch(x.t)) || (x.i - y.i))
+        .map(x => x.t);
+      let lastAt = -1;
+      let lastBatch = null;
+      for (const t of tail) {
+        const key = duplicateNameKey(t);
+        if (key && restKeys.has(key)) { dropped++; continue; }
+        let at;
+        if (lastBatch === batch(t) && lastAt >= 0) at = lastAt + 1; // right below its batch-mate
+        else {
+          at = rest.findIndex(o => (o.addedAt || 0) < (t.addedAt || 0));
+          if (at === -1) at = rest.length;
+        }
+        rest.splice(at, 0, t);
+        lastAt = at;
+        lastBatch = batch(t);
+        if (key) restKeys.add(key);
+        moved++;
+      }
+      state.favorites = rest;
+      saveFavoritesAfterSync();
+    }
+    localStorage.setItem('riff_fav_sync_order_v1', `${moved} moved, ${dropped} dropped`);
+  })();
+
   (function dedupeLikedSongsOnce() {
     if (localStorage.getItem('riff_fav_dedupe_v1')) return;
     const keep = new Map();
@@ -32258,7 +32309,7 @@ function bindCoverHoldZoom(wrapEl) {
       let added = 0;
       if (likesToImport.length > 0) {
         globalCompleted += likesToImport.length;
-        added += (await applySpotifyList(state.favorites, likesToImport, null)).added;
+        added += (await applySpotifyList(state.favorites, likesToImport, null, { prepend: true })).added;
         totalFoundCount += likesToImport.length;
         saveFavoritesAfterSync();
         if (likesToImport.some(t => t.id)) seen.likes = likesToImport.map(t => t.id).filter(Boolean);
