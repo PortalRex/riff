@@ -6465,7 +6465,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Next in shuffle: the next song in the shuffled queue; at its end, another shuffled round.
   function nextShuffledIndex() {
-    const playable = (i) => state.queue[i] && !isTrackBlocked(state.queue[i]) && !isArtistBlocked(state.queue[i].artist);
+    const ownOnly = repeatKeepsOwnList();
+    const playable = (i) => state.queue[i] && !(ownOnly && state.queue[i]._isAutoplay) && !isTrackBlocked(state.queue[i]) && !isArtistBlocked(state.queue[i].artist);
     for (let i = state.queueIndex + 1; i < state.queue.length; i++) if (playable(i)) return i;
     shuffleQueue(true);
     for (let i = state.queueIndex + 1; i < state.queue.length; i++) if (playable(i)) return i;
@@ -12163,8 +12164,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     return sameArtist.slice(0, 2).concat(wave, sameArtist.slice(2));
   }
 
+  // Repeat (all or one) loops the user's own list, so no similar songs are queued after it.
+  // A radio or My Wave queue is all similar songs; repeat does not change that.
+  function repeatKeepsOwnList() {
+    return (state.isRepeatAll || state.isRepeat) && !state.isRadioQueue && !state.myWaveActive;
+  }
+
+  // Drops the similar songs autoplay queued after the current one (repeat was turned on).
+  function dropQueuedAutoplay() {
+    if (!Array.isArray(state.queue) || !repeatKeepsOwnList()) return;
+    const before = state.queue.length;
+    state.queue = state.queue.filter((t, i) => i <= state.queueIndex || !(t && t._isAutoplay));
+    if (state.queue.length !== before) {
+      if (typeof updateQueueBadge === 'function') updateQueueBadge();
+      if (state.currentView === 'queue' && typeof renderQueueView === 'function') renderQueueView();
+      if (typeof window.refreshQueuePanel === 'function') window.refreshQueuePanel();
+    }
+  }
+
   async function ensureAutoplayBuffer() {
     if (!autoplayEnabled() || !state.currentTrack) return;
+    if (repeatKeepsOwnList()) return;
     if (!Array.isArray(state.queue)) state.queue = [];
     if (!Array.isArray(state._autoplayPool)) state._autoplayPool = [];
 
@@ -12461,8 +12481,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       let nextIdx = state.queueIndex + 1;
       let attempts = 0;
+      // Repeat all: similar songs autoplay queued after the list are not part of it (the list
+      // ends at the first one); start the list again instead.
+      const ownEnd = (state.isRepeatAll && repeatKeepsOwnList())
+        ? (() => { const k = state.queue.findIndex((t, i) => i > state.queueIndex && t && t._isAutoplay); return k === -1 ? state.queue.length : k; })()
+        : state.queue.length;
       while (attempts < state.queue.length) {
-        if (nextIdx >= state.queue.length) {
+        if (nextIdx >= ownEnd) {
           if (state.myWaveActive && typeof extendMyWaveQueue === 'function') {
             extendMyWaveQueue().then(added => {
               if (added && state.queueIndex + 1 < state.queue.length) {
@@ -18388,7 +18413,9 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
     if (!track || typeof track !== 'object') return null;
     const out = {};
     for (const [k, v] of Object.entries(track)) {
-      if (k.startsWith('_') && k !== '_userQueued') continue; // stream urls and retry state go stale
+      // Stream urls and retry state go stale; whether the user queued a song, and whether autoplay
+      // added it (repeat all loops only the user's own list), are kept.
+      if (k.startsWith('_') && k !== '_userQueued' && k !== '_isAutoplay') continue;
       if (typeof v === 'function') continue;
       out[k] = v;
     }
@@ -18477,6 +18504,7 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
       state.queueIndex = index;
       state._resumeAt = { position, token: state.loadToken + 1 };
       await playTrack(track, state.queue, index, saved.context || null);
+      dropQueuedAutoplay(); // repeat on: the similar songs queued after the list are not played
     } catch (_) {
       // No saved song or a bad file: start empty as before.
     } finally {
@@ -21696,6 +21724,7 @@ function bindCoverHoldZoom(wrapEl) {
       el.btnRepeat.title = REPEAT_TITLES[mode];
     }
     if (state._autoplayPromise) { state._autoplayPromise = null; state._autoplayKey = ''; }
+    dropQueuedAutoplay();
     maybePrepareAutoplay();
   }
   window.getRepeatMode = getRepeatMode;
