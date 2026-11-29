@@ -16700,7 +16700,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
       const tableColsHtml = (context === 'favorites' || context === 'playlist' || context === 'artist')
-        ? `<span class="track-row-col-album" title="${escapeHtml(albumStr)}">${escapeHtml(albumStr)}</span><span class="track-row-col-plays">${escapeHtml(playsStr)}</span>${context !== 'artist' ? `<span class="track-row-col-date">${escapeHtml(dateAddedStr)}</span>` : ''}`
+        ? `<span class="track-row-col-album" title="${escapeHtml(albumStr)}">${albumStr ? `<span class="track-row-album-link" role="link">${escapeHtml(albumStr)}</span>` : ''}</span><span class="track-row-col-plays">${escapeHtml(playsStr)}</span>${context !== 'artist' ? `<span class="track-row-col-date">${escapeHtml(dateAddedStr)}</span>` : ''}`
         : '';
 
       row.innerHTML = `
@@ -16939,13 +16939,21 @@ document.addEventListener('DOMContentLoaded', async () => {
           });
         }
 
+        const albumLink = row.querySelector('.track-row-album-link');
+        if (albumLink) {
+          albumLink.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openTrackAlbum(track);
+          });
+        }
+
         bindTrackHoverTip(row, track);
         row.addEventListener('contextmenu', (e) => {
           const currentIndex = typeof row.dataset.trackIndex !== 'undefined' ? parseInt(row.dataset.trackIndex, 10) : idx;
           openTrackContextMenu(e, track, { row, index: Number.isNaN(currentIndex) ? idx : currentIndex });
         });
 
-        if ((context === 'favorites' || context === 'artist') && !playsStr && track.title && track.artist) {
+        if ((context === 'favorites' || context === 'artist' || context === 'playlist') && !playsStr && track.title && track.artist) {
           requestTrackPlayCount(track, (count) => {
             if (count > 0) {
               const playsEl = row.querySelector('.track-row-col-plays');
@@ -17904,6 +17912,87 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
       const target = (state.previousView && state.previousView !== 'album') ? state.previousView : 'discover';
       switchView(target);
     };
+  }
+
+  // Opens the album a song is from: its local album, else the store album found by name
+  // (Spotify gives the name), else the album the credits lookup finds for the song.
+  const normAlbumTitle = (s) => String(s || '').toLowerCase()
+    .replace(/\s*[\(\[][^)\]]*(remaster|deluxe|edition|expanded|anniversary|version|bonus)[^)\]]*[\)\]]/g, '')
+    .replace(/\s+-\s+(single|ep)$/i, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+  let openTrackAlbumBusy = false;
+  async function openTrackAlbum(track) {
+    if (!track || openTrackAlbumBusy) return;
+    const albumName = String(track.album || '').trim();
+    if (track.platform === 'local' && albumName) {
+      const tracks = getLocalTracksArray().filter(x => (x.album || '').trim() === albumName)
+        .sort((a, b) => (a.trackNumber || 0) - (b.trackNumber || 0));
+      if (tracks.length) {
+        openAlbum({ id: 'local_alb_' + albumName, title: albumName, artist: track.albumArtist || track.artist || '',
+          cover: track.cover || track.thumbnail || '', tracks, type: 'Local Album' });
+        return;
+      }
+    }
+    if (track.platform === 'local' || !state.serverPort) return;
+    const artist = String(track.albumArtist || track.artist || '').split(/[,;&\/]|feat\.?|ft\.?/i)[0].trim();
+    const base = `http://127.0.0.1:${state.serverPort}`;
+    openTrackAlbumBusy = true;
+    try {
+      if (albumName) {
+        const data = await (await fetch(`${base}/api/albums/search?q=${encodeURIComponent(`${artist} ${albumName}`)}`)).json();
+        const albums = (data && Array.isArray(data.albums)) ? data.albums : [];
+        const want = normAlbumTitle(albumName);
+        const artistKey = normAlbumTitle(artist);
+        const byArtist = albums.filter(a => {
+          const k = normAlbumTitle(a.artist);
+          return !artistKey || (k && (k.includes(artistKey) || artistKey.includes(k)));
+        });
+        const plain = (x) => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        // Same title first, then the same title once "(Deluxe ...)" and the like are dropped.
+        // Among versions, the one whose extras (deluxe, box set, ...) match the song's album name.
+        const extras = (x) => ['deluxe', 'box', 'expanded', 'anniversary', 'remaster', 'live', 'edition']
+          .filter(w => String(x || '').toLowerCase().includes(w));
+        const wantExtras = extras(albumName);
+        const extrasOff = (a) => {
+          const have = extras(a.title);
+          return have.filter(w => !wantExtras.includes(w)).length + wantExtras.filter(w => !have.includes(w)).length;
+        };
+        const sameTitle = byArtist.filter(a => normAlbumTitle(a.title) === want)
+          .sort((a, b) => extrasOff(a) - extrasOff(b));
+        const pick = byArtist.find(a => plain(a.title) === plain(albumName))
+          || sameTitle[0]
+          || byArtist.find(a => { const k = normAlbumTitle(a.title); return k && want && (k.includes(want) || want.includes(k)); });
+        if (pick) { openAlbum(pick); return; }
+      }
+      const res = await (await fetch(`${base}/api/track-credits?title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`)).json();
+      const alb = res && res.credits && res.credits.album;
+      if (alb && alb.id) {
+        if (!track.album) track.album = alb.title;
+        openAlbum(alb);
+        return;
+      }
+      showToast(t('Could not find the album for this song'), 'info');
+    } catch (_) {
+      showToast(t('Could not find the album for this song'), 'info');
+    } finally {
+      openTrackAlbumBusy = false;
+    }
+  }
+  window.openTrackAlbum = openTrackAlbum;
+
+  // The song in the player bar (title or cover) opens its album.
+  if (el.playbarTitle) {
+    el.playbarTitle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.currentTrack) openTrackAlbum(state.currentTrack);
+    });
+  }
+  const playbarArtWrap = document.getElementById('playbar-artwork-wrapper');
+  if (playbarArtWrap) {
+    playbarArtWrap.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.currentTrack) openTrackAlbum(state.currentTrack);
+    });
   }
 
   if (el.playbarArtist) {
@@ -31596,9 +31685,14 @@ function bindCoverHoldZoom(wrapEl) {
           const spotifyId = /^[A-Za-z0-9]{22}$/.test(String(t.spotifyId || t.id || ''))
             ? String(t.spotifyId || t.id)
             : '';
+          const albumName = typeof t.album === 'string' ? t.album : String((t.album && t.album.name) || '');
           converted.push({
             id: hasRealId ? String(t.id) : (spotifyId ? `sp_${spotifyId}` : 'sp_' + Math.random().toString(36).slice(2, 10)),
             spotifyId,
+            ...(albumName ? { album: albumName.trim() } : {}),
+            ...(t.albumId ? { spotifyAlbumId: String(t.albumId) } : {}),
+            ...(t.albumArtist ? { albumArtist: String(t.albumArtist) } : {}),
+            ...(t.year ? { year: String(t.year) } : {}),
             spotifyUrl: t.spotifyUrl || (spotifyId ? `https://open.spotify.com/track/${spotifyId}` : ''),
             title,
             artist,
@@ -32131,6 +32225,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (key && !byName.has(key)) byName.set(key, t);
     }
     const prev = prevIds ? new Set(prevIds) : null;
+    let filled = 0;
     const missing = [];
     const missingKeys = new Set();
     for (const sp of spTracks) {
@@ -32139,6 +32234,11 @@ function bindCoverHoldZoom(wrapEl) {
         // Export-file imports have no Spotify ids: give them the id so a later removal on Spotify
         // finds them. A song added in Riff keeps none, so it is never removed.
         if (sp.id && !have.spotifyId && cameFromSpotify(have)) have.spotifyId = sp.id;
+        // Songs synced before albums were kept get theirs now.
+        if (sp.album && !have.album) { have.album = sp.album; filled++; }
+        if (sp.albumId && !have.spotifyAlbumId) { have.spotifyAlbumId = sp.albumId; filled++; }
+        if (sp.albumArtist && !have.albumArtist) have.albumArtist = sp.albumArtist;
+        if (sp.year && !have.year) have.year = sp.year;
         continue;
       }
       if (prev && sp.id && prev.has(sp.id)) continue; // removed in Riff since the last sync
@@ -32159,7 +32259,7 @@ function bindCoverHoldZoom(wrapEl) {
         if (id && prev.has(id) && !now.has(id) && cameFromSpotify(list[i])) { list.splice(i, 1); removed++; }
       }
     }
-    return { added: added.length, removed };
+    return { added: added.length, removed, filled };
   }
 
   // The Riff playlist for a Spotify playlist: the one linked to it, else one with the same name
@@ -32211,7 +32311,7 @@ function bindCoverHoldZoom(wrapEl) {
       const likeResult = await applySpotifyList(state.favorites, likes, seen.likes, { prepend: true });
       added += likeResult.added;
       removed += likeResult.removed;
-      if (likeResult.added || likeResult.removed) saveFavoritesAfterSync();
+      if (likeResult.added || likeResult.removed || likeResult.filled) saveFavoritesAfterSync();
       seen.likes = likes.map(t => t.id).filter(Boolean);
 
       let playlistsChanged = false;
@@ -32222,7 +32322,7 @@ function bindCoverHoldZoom(wrapEl) {
         if (!pl) continue;
         if (prevIds && spPl.name && pl.name !== spPl.name.trim()) { pl.name = spPl.name.trim(); playlistsChanged = true; }
         const result = await applySpotifyList(pl.tracks, spPl.tracks || [], prevIds);
-        if (result.added || result.removed || !prevIds) playlistsChanged = true;
+        if (result.added || result.removed || result.filled || !prevIds) playlistsChanged = true;
         added += result.added;
         removed += result.removed;
         seen.playlists[spPl.id] = (spPl.tracks || []).map(t => t.id).filter(Boolean);

@@ -9994,6 +9994,24 @@ function spotifyApiFailure(resp, endpoint) {
   return failure;
 }
 
+// A Spotify track as Riff's sync uses it, album included (shown in lists, opened on click).
+function spotifyLibraryItem(t) {
+  const title = t.name || '';
+  if (!title) return null;
+  const alb = t.album || {};
+  return {
+    title,
+    artist: (Array.isArray(t.artists) && t.artists[0]?.name) || '',
+    duration: t.duration_ms ? Math.round(t.duration_ms / 1000) : undefined,
+    id: t.id || '',
+    cover: alb.images?.[0]?.url || '',
+    album: alb.name || '',
+    albumId: alb.id || '',
+    albumArtist: (Array.isArray(alb.artists) && alb.artists[0]?.name) || '',
+    year: String(alb.release_date || '').slice(0, 4)
+  };
+}
+
 async function handleSpotifyLibrary(req, res, query) {
   loadSpotifyAuth();
   if (!spotifyAuth.token && !spotifyAuth.refreshToken) {
@@ -10020,10 +10038,8 @@ async function handleSpotifyLibrary(req, res, query) {
         for (const it of items) {
           const t = it?.item || it?.track;
           if (!t || t.is_local || t.type === 'episode') continue;
-          const artist = (Array.isArray(t.artists) && t.artists[0]?.name) || '';
-          const title = t.name || '';
-          const duration = t.duration_ms ? Math.round(t.duration_ms / 1000) : undefined;
-          if (title) likes.push({ title, artist, duration, id: t.id || '', cover: t.album?.images?.[0]?.url || '' });
+          const item = spotifyLibraryItem(t);
+          if (item) likes.push(item);
           if (likes.length >= 5000) break;
         }
         nextUrl = data.next || null;
@@ -10068,10 +10084,8 @@ async function handleSpotifyLibrary(req, res, query) {
         for (const it of pageItems) {
           const t = it?.item || it?.track;
           if (!t || t.is_local || t.type === 'episode') continue;
-          const artist = (Array.isArray(t.artists) && t.artists[0]?.name) || '';
-          const title = t.name || '';
-          const duration = t.duration_ms ? Math.round(t.duration_ms / 1000) : undefined;
-          if (title) plTracks.push({ title, artist, duration, id: t.id || '', cover: t.album?.images?.[0]?.url || '' });
+          const item = spotifyLibraryItem(t);
+          if (item) plTracks.push(item);
         }
         let trackNext = pageData.next || null;
         while (trackNext) {
@@ -10087,10 +10101,8 @@ async function handleSpotifyLibrary(req, res, query) {
           for (const it of nextItems) {
             const t = it?.item || it?.track;
             if (!t || t.is_local || t.type === 'episode') continue;
-            const artist = (Array.isArray(t.artists) && t.artists[0]?.name) || '';
-            const title = t.name || '';
-            const duration = t.duration_ms ? Math.round(t.duration_ms / 1000) : undefined;
-            if (title) plTracks.push({ title, artist, duration, id: t.id || '', cover: t.album?.images?.[0]?.url || '' });
+            const item = spotifyLibraryItem(t);
+            if (item) plTracks.push(item);
           }
           trackNext = nextData.next || null;
         }

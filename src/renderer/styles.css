@@ -15049,6 +15049,22 @@ body:not(.hide-sp-table-cols) :is(#favorites-tracks-list, #playlist-tracks-list)
   opacity: 1;
 }
 
+/* Album names in track lists and the song in the player bar open the album. */
+.track-row-album-link {
+  cursor: pointer;
+}
+.track-row-album-link:hover {
+  color: var(--md-sys-color-on-surface);
+  text-decoration: underline;
+}
+#playbar-title,
+#playbar-artwork-wrapper {
+  cursor: pointer;
+}
+#playbar-title:hover {
+  text-decoration: underline;
+}
+
 body.hide-sp-table-cols .sp-tracks-table-head,
 body.hide-sp-table-cols .track-row-col-album,
 body.hide-sp-table-cols .track-row-col-plays,
