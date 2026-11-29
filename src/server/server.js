@@ -4061,6 +4061,13 @@ function scoreImportedCandidate(targetTitle, targetArtist, targetDur, cand) {
     else if (diff > 45) score -= 35;
   }
   if (tDur > 45 && cDur > 0 && cDur < 35) return -500;
+  // Over twice as long or short is another song, short tracks included (an 11 s "Silent Track"
+  // once matched a 4 min song).
+  if (tDur > 0 && cDur > 0) {
+    const longer = Math.max(tDur, cDur);
+    const shorter = Math.min(tDur, cDur);
+    if (longer - shorter > 15 && longer > shorter * 2) return -500;
+  }
 
   return score;
 }
@@ -4251,6 +4258,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   let streamUrl = null;
   let needYtAuth = false;
   let shareWebUrl = '';
+  // YouTube had results for the song but none was it (wrong length or title): the blind
+  // SoundCloud / first-hit fallbacks would only play some other song, so the song is skipped.
+  let songNotOnYoutube = false;
   let resolveInflight, rejectInflight;
   const inflightPromise = new Promise((res, rej) => { resolveInflight = res; rejectInflight = rej; });
   streamInfoInflight.set(cacheKey, inflightPromise);
@@ -4570,9 +4580,13 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
         const allRanked = Array.from(candidates.values())
           .map(cand => ({ cand, score: scoreImportedCandidate(title || searchQ, artist, duration, cand) }))
           .sort((a, b) => b.score - a.score);
-        const rankedCandidates = allRanked.slice(0, maxCand);
+        // A candidate scored "not the song" is never played.
+        const rankedCandidates = allRanked.filter(item => item.score > -500).slice(0, maxCand);
         rankedCandidates.forEach(item => failedYtIds.add(item.cand.id));
-        if (!rankedCandidates.length) throw new Error('no yt candidates');
+        if (!rankedCandidates.length) {
+          if (allRanked.length) songNotOnYoutube = true;
+          throw new Error('no yt candidates');
+        }
         const logged = new Map(allRanked.slice(0, 8).map(({ cand, score }) => {
           const entry = { id: cand.id, title: cand.title || '', channel: stripYoutubeTopic(cand.artist || ''), duration: Number(cand.duration) || 0,
             result: score <= -500 ? 'not the song' : 'not tried' };
@@ -4606,7 +4620,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       try {
         bestMatch = await ytCandidateResolution;
       } catch (_) {
-        if (scFallback) {
+        if (scFallback && !songNotOnYoutube) {
           try {
             bestMatch = await scFallback;
           } catch (_) {}
@@ -4614,14 +4628,14 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
       if (bestMatch) return sendStreamResponse(bestMatch.url, bestMatch.id);
 
-      if (!streamUrl) {
+      if (!streamUrl && !songNotOnYoutube) {
         try {
           streamUrl = await fetchDirectSoundCloudStreamServer('', q || searchQ);
           if (streamUrl) return sendStreamResponse(streamUrl);
         } catch (_) {}
       }
 
-      if (!streamUrl && !needYtAuth) {
+      if (!streamUrl && !needYtAuth && !songNotOnYoutube) {
         try {
           const fbRaw = await runYtDlp([
             '--no-config', '-g', '--no-warnings', '--no-playlist', '--no-check-certificates',
@@ -4641,7 +4655,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
     }
 
-    if (!streamUrl && !pickedMatch) {
+    if (!streamUrl && !pickedMatch && !songNotOnYoutube) {
       try {
         streamUrl = await fetchDirectSoundCloudStreamServer('', q || searchQ);
         if (streamUrl) return sendStreamResponse(streamUrl);
@@ -4700,7 +4714,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   if (!streamUrl) {
     if (!res.writableEnded) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, needAuth: needYtAuth, error: 'could not extract audio stream' }));
+      res.end(JSON.stringify(songNotOnYoutube
+        ? { success: false, notFound: true, error: 'song not found on YouTube' }
+        : { success: false, needAuth: needYtAuth, error: 'could not extract audio stream' }));
     }
     return;
   }

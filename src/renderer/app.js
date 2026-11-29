@@ -6493,23 +6493,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     try {
-      let resolvedId = nextTrack.resolvedYtId || nextTrack.id;
-      const rawId = String(resolvedId || '').trim();
-      const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) && !/^(cand_|dz_|it_|sp_|ym_|alb_|local_|track_|tt_)/i.test(rawId);
-      if (!isRealYtId && nextTrack.platform !== 'soundcloud' && !isStaticTikTokTrack(nextTrack) && (nextTrack.title || nextTrack.artist)) {
-        const q = ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')).trim();
-        if (q) {
-          const sRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/search?q=${encodeURIComponent(q)}&platform=ytmusic&limit=1`);
-          const sData = await sRes.json();
-          const hit = sData && Array.isArray(sData.tracks) && sData.tracks[0];
-          if (hit && hit.id && /^[a-zA-Z0-9_-]{11}$/.test(hit.id) && !isStaticTikTokTrack(nextTrack)) {
-            nextTrack.id = hit.id;
-            nextTrack.url = hit.url || `https://www.youtube.com/watch?v=${hit.id}`;
-            if (!nextTrack.thumbnail && hit.thumbnail) nextTrack.thumbnail = hit.thumbnail;
-          }
-        }
-      }
-      resolvedId = nextTrack.resolvedYtId || nextTrack.id;
+      // A song without a YouTube id is matched by the server (title, artist and length checked).
+      // Taking the first search hit here gave songs the id of some other song.
+      const resolvedId = nextTrack.resolvedYtId || nextTrack.id;
       const qQuality = encodeURIComponent(curQuality);
       const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
       // prefetch=1: a background download, so a song picked meanwhile is fetched first.
@@ -6940,7 +6926,9 @@ document.addEventListener('DOMContentLoaded', async () => {
           showToast('Offline: this track is not available in local cache');
           throw new Error('Offline: track not cached locally');
         }
-        throw new Error((data && data.error) || 'Failed to extract audio stream');
+        const streamErr = new Error((data && data.error) || 'Failed to extract audio stream');
+        streamErr.notFound = Boolean(data && data.notFound);
+        throw streamErr;
       }
 
       if (!isStaticTikTokTrack(track) && data.resolvedId && /^[a-zA-Z0-9_-]{11}$/.test(data.resolvedId)) {
@@ -7021,6 +7009,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.isPlaying = false;
         updatePlayPauseButton(false, false);
         if (el.trackLoadingOverlay) el.trackLoadingOverlay.classList.add('hidden');
+        // A song YouTube doesn't have (only other songs came up) is skipped, as Spotify skips
+        // an unavailable one. The cap stops a queue of such songs from going round forever.
+        if (err.notFound && notFoundSkipRun < Math.min(10, state.queue.length)) {
+          notFoundSkipRun++;
+          showToast(`Not on YouTube, skipped: ${track.title || 'song'}`, 'info');
+          // The song restored at startup: load the next one paused too, don't start playing.
+          if (state._resumeAt && state._resumeAt.token === currentToken) {
+            state._resumeAt = { position: 0, token: state.loadToken + 1 };
+          }
+          state._isNaturalEnding = true;
+          try { playNext(); } finally { state._isNaturalEnding = false; }
+          return;
+        }
         showToast(didTimeoutAbort ? 'Stream request timed out' : (err.message || 'Could not load audio stream'), 'error');
       }
     } finally {
@@ -12393,6 +12394,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   let _isSkippingNext = false;
+  // Songs skipped in a row because YouTube doesn't have them; reset once a song plays.
+  let notFoundSkipRun = 0;
   async function playNext() {
     if (_isSkippingNext) return;
     if (syncState && syncState.active) return;
@@ -12820,6 +12823,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     el.nativeAudio.addEventListener('play', () => {
+      notFoundSkipRun = 0;
       try { onLastFmTrackStart(state.currentTrack); } catch (_) {}
       try {
         const tr = getTrackTrim(state.currentTrack);
@@ -12905,7 +12909,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : 0));
       const audioDur = (!state.audioDurationStale && el.nativeAudio && Number.isFinite(el.nativeAudio.duration) && el.nativeAudio.duration > 1) ? el.nativeAudio.duration : 0;
       if (state.audioDurationStale && metaDur > 0) return metaDur;
-      if (metaDur > 0 && !isTrackDurationCompatible(metaDur, audioDur)) return metaDur;
+      // A length far from the song's own is usually a broken stream: keep the song's. But once
+      // playback is past that length the audio is right, so the bar follows the audio.
+      if (metaDur > 0 && !isTrackDurationCompatible(metaDur, audioDur)) {
+        return (el.nativeAudio.currentTime || 0) > metaDur + 1 ? audioDur : metaDur;
+      }
       if (audioDur > 1) return audioDur;
       return metaDur;
     }
