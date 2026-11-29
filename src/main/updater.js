@@ -241,6 +241,9 @@ function initUpdater(getWindow) {
   const fallbackFetchGitHub = checkViaGithubApi;
 
   let autoUpdater = null;
+  // Set when electron-updater finishes the download. Lives out here because doInstallNow reads it;
+  // declared inside the setup block below, every Update click threw a ReferenceError and did nothing.
+  let isDownloaded = false;
   const hasUpdaterSupport = !isDev || fs.existsSync(devConfigFile);
   if (hasUpdaterSupport && canInstall) {
     try {
@@ -252,8 +255,6 @@ function initUpdater(getWindow) {
       if (isDev) autoUpdater.forceDevUpdateConfig = true;
       autoUpdater.autoDownload = false;
       autoUpdater.autoInstallOnAppQuit = false;
-
-      let isDownloaded = false;
 
       autoUpdater.on('update-available', async (info) => {
         current = info;

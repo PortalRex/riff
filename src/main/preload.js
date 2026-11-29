@@ -58,9 +58,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkForUpdates: () => ipcRenderer.invoke('update-check'),
   getPendingUpdate: () => ipcRenderer.invoke('update-pending'),
   updateAction: (action) => ipcRenderer.send('update-action', action),
+  // One message: both channels run the same install, and a second run undoes electron-updater's
+  // "install already started" flag.
   installUpdateNow: () => {
     try { ipcRenderer.send('install-update-now'); } catch (_) {}
-    try { ipcRenderer.send('update-action', 'now'); } catch (_) {}
   },
   onUpdateAvailable: (cb) => ipcRenderer.on('update-available', (e, d) => cb(d)),
   onUpdateDownloaded: (cb) => ipcRenderer.on('update-downloaded', (e, d) => cb(d)),
